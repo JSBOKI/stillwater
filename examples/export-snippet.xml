@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<HealthData locale="en_US">
+  <Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" value="72" sourceName="Apple Watch" startDate="2026-12-18 10:30:00 -0500" endDate="2026-12-18 10:30:00 -0500"/>
+  <Record type="HKQuantityTypeIdentifierHeartRateVariabilitySDNN" unit="ms" value="48" sourceName="Apple Watch" startDate="2026-12-18 10:35:00 -0500" endDate="2026-12-18 10:35:00 -0500"/>
+  <Record type="HKQuantityTypeIdentifierRestingHeartRate" unit="count/min" value="58" sourceName="Apple Watch" startDate="2026-12-18 08:00:00 -0500" endDate="2026-12-18 08:00:00 -0500"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" unit="count" value="1200" sourceName="iPhone" startDate="2026-12-18 10:00:00 -0500" endDate="2026-12-18 11:00:00 -0500"/>
+</HealthData>

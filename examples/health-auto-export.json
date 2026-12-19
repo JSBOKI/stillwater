@@ -1,0 +1,21 @@
+{
+  "data": {
+    "metrics": [
+      {
+        "name": "Heart Rate",
+        "units": "count/min",
+        "data": [{ "qty": 66, "date": "2026-02-02 12:00:00 +0000", "source": "Apple Watch" }]
+      },
+      {
+        "name": "Heart Rate Variability SDNN",
+        "units": "ms",
+        "data": [{ "qty": 41, "date": "2026-02-02 12:00:00 +0000", "source": "Apple Watch" }]
+      },
+      {
+        "name": "Resting Heart Rate",
+        "units": "count/min",
+        "data": [{ "qty": 52, "date": "2026-02-02 08:00:00 +0000", "source": "Apple Watch" }]
+      }
+    ]
+  }
+}

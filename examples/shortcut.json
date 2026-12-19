@@ -1,0 +1,7 @@
+{
+  "samples": [
+    { "type": "heart_rate", "value": 72, "timestamp": "2026-12-19T15:30:00Z", "source": "Apple Watch" },
+    { "type": "hrv_sdnn", "value": 48, "timestamp": "2026-12-19T13:00:00Z", "source": "Apple Watch" },
+    { "type": "resting_heart_rate", "value": 58, "timestamp": "2026-12-19T13:00:00Z", "source": "Apple Watch" }
+  ]
+}

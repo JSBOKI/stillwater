@@ -1,0 +1,5 @@
+type,value,startDate,source
+Heart Rate,62,2026-12-18 15:30:02 +0000,Apple Watch
+Heart Rate,88,2026-12-18 15:32:22 +0000,Apple Watch
+HRV SDNN,64,2026-12-18 15:30:04 +0000,Apple Watch
+Resting Heart Rate,57,2026-12-18 13:00:00 +0000,Apple Watch
