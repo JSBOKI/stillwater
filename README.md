@@ -14,9 +14,13 @@ npm test
 npm run dev
 ```
 
-The server listens on `0.0.0.0` and `PORT` (8787 when unset). `npm run build` applies database migrations when `DATABASE_URL` is set, then builds the client. `npm start` serves that build. Node 22 is required (`node:sqlite`).
+Local development uses the Node server. It listens on `0.0.0.0` and `PORT` (8787 when unset). `npm run build` applies database migrations when `DATABASE_URL` is set, then builds the client. `npm start` serves that build. Node 22 is required (`node:sqlite`).
 
-Sessions and samples persist in SQLite at `data/stillwater.sqlite`. Set `SQLITE_PATH` (or `DB_PATH`) to move the file; the parent directory is created if it is missing. When `DATABASE_URL` is set, the same schema is applied to Postgres. A Render external URL (`*.render.com`) uses TLS. An internal Render hostname stays on the private network without TLS. `PGSSLMODE=disable` turns TLS off.
+`npm run dev:worker` runs the same API on the Cloudflare Workers runtime against a local D1 database. Apply the schema once with `npx wrangler d1 migrations apply stillwater --local` before the first local Worker session.
+
+Sessions and samples persist in SQLite at `data/stillwater.sqlite` for the Node server. Set `SQLITE_PATH` (or `DB_PATH`) to move the file; the parent directory is created if it is missing. When `DATABASE_URL` is set, the same schema is applied to Postgres. A Render external URL (`*.render.com`) uses TLS. An internal Render hostname stays on the private network without TLS. `PGSSLMODE=disable` turns TLS off.
+
+Production persistence is Cloudflare D1. The schema lives in `migrations/0001_init.sql`.
 
 `GET /healthz` returns `200` and the text `ok`. `GET /api/health` returns the same check as JSON. Neither touches the database.
 
@@ -27,6 +31,24 @@ There is no password screen.
 On Render, set `SINGLE_USER_MODE=true`. Render also sets `RENDER=true`. Either one, with no `x-cursor-identity` or `x-cursor-identity-v2` header, opens the app as the single owner (`user:owner`) instead of returning 401. A signed Grok header is still verified when `SINGLE_USER_MODE` is off. Locally, with `CURSOR_APP_ID` and `VERCEL` unset, a request with no header is the simulated viewer in `server/cursor/identity.dev.ts`. Leave `server/cursor/identity.ts` as shipped.
 
 `POST /api/health/ingest` does not use that sign-in. It checks the ingest token from Settings, so an iPhone Shortcut can post without opening the app. Send `Authorization: Bearer <token>` or `X-Ingest-Token`. Rotating the token in Settings invalidates the previous one.
+
+## Cloudflare Workers
+
+The live app is a Worker plus Workers Static Assets and a D1 database named `stillwater`. `wrangler.jsonc` serves `dist` with SPA fallback and sends `/api/*` and `/healthz` to the Worker first. `vars.SINGLE_USER_MODE` is `"true"`, so the `*.workers.dev` URL opens on iPhone Safari without a 401. `POST /api/health/ingest` still checks the ingest token stored in D1.
+
+`database_id` in `wrangler.jsonc` is a placeholder (`00000000-0000-0000-0000-000000000000`). Replace it with the id printed by `d1 create` before the first remote deploy. The Worker bundle does not use Node-only modules (`fs`, `node:sqlite`, `pg`, `multer`).
+
+```bash
+npx wrangler d1 create stillwater
+# Paste the printed database_id over the placeholder in wrangler.jsonc.
+npx wrangler d1 migrations apply stillwater --remote
+npm run build
+npx wrangler deploy
+```
+
+`migrations apply` defaults to the local database. `--remote` applies `migrations/0001_init.sql` to the production D1 database. Local checks use `--local` instead.
+
+Apple Health `export.xml`, zip, CSV, and JSON files are parsed in the browser. The page streams the file, keeps heart rate, HRV SDNN, and resting heart rate inside the chosen dates, and posts those samples to `POST /api/health/samples` in batches of a few hundred. A multi-hundred-megabyte export never has to fit in one Worker request.
 
 ## Render
 
@@ -67,7 +89,7 @@ A finished or stopped session keeps ISO timestamps for the session, each breathi
 
 Browsers cannot read HealthKit. Settings explains three ways in:
 
-1. Upload an Apple Health `export.xml`, the `.zip` export, a CSV, or a JSON file. XML and CSV are read as a stream. Choose a date range so a multi-year export stays small. The import keeps heart rate, HRV SDNN, and resting heart rate, and stops at 250,000 stored samples.
+1. Choose an Apple Health `export.xml`, the `.zip` export, a CSV, or a JSON file. The browser reads it as a stream, keeps heart rate, HRV SDNN, and resting heart rate inside the date range, and uploads those samples in small JSON batches. The import stops at 250,000 samples. The Node server can still accept a multipart upload at `POST /api/health/import` for local tests. The Worker refuses that upload so a huge file is not parsed at the edge.
 2. Post JSON to `/api/health/ingest`. A simple list and a Health Auto Export metrics payload both work. Copy the URL and token from Settings into a Shortcut. `examples/shortcut.json` and `examples/health-auto-export.json` show the two shapes. `examples/heart.csv` and `examples/export-snippet.xml` are small files you can import by hand.
 3. Load sample data. It is labeled everywhere it appears, and Clear sample data removes only those rows.
 
@@ -86,4 +108,4 @@ The weeks view uses a 7-day rolling session count, apnea minutes, and average ho
 
 ## Checks
 
-`npm test` covers the protocol, the timer, the reference trace, the weekly correlation, XML/CSV/JSON/zip parsing, session save, the ingest token, sample data, and the trend summary. `npm run typecheck` is `tsc --noEmit`.
+`npm test` covers the protocol, the timer, the reference trace, the weekly correlation, XML/CSV/JSON/zip parsing (server and browser), session save, the ingest token, sample data, the trend summary, and the Worker routes on local D1. `npm run typecheck` is `tsc --noEmit` for the Node app and `tsc -p tsconfig.worker.json` for the Worker.

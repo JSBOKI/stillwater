@@ -9,6 +9,9 @@ import { computeSessionMetrics, computeTrends, pearson, type TrendDay } from "..
 import { PRESETS, expandProtocol, formatPlan, parseProtocol, plannedSeconds } from "../shared/protocol.js";
 import { buildSession, featuredPlans, generateDataset } from "../shared/sample.js";
 import { parseHealthFile, samplesFromJson } from "../server/parse-health.js";
+import { importHealthFile } from "../src/import-health.js";
+import { readRange } from "../shared/health.js";
+import { deflateRawSync } from "node:zlib";
 
 const mackenzie = PRESETS[0];
 const easy = PRESETS[1];
@@ -152,6 +155,11 @@ test("Apple Health XML, CSV, JSON, and zip imports keep only HR, HRV, and restin
     });
     assert.equal(simple.samples.length, 1);
     assert.equal(simple.skipped, 1);
+    const roundTrip = samplesFromJson({
+      samples: [{ type: "heart_rate", value: 71, ts: "2026-02-01T12:00:00.000Z", source: "browser" }],
+    });
+    assert.equal(roundTrip.samples.length, 1);
+    assert.equal(roundTrip.samples[0].ts, "2026-02-01T12:00:00.000Z");
 
     const auto = samplesFromJson({
       data: {
@@ -174,6 +182,55 @@ test("Apple Health XML, CSV, JSON, and zip imports keep only HR, HRV, and restin
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the browser import streams XML, CSV, JSON, and zip entries", async () => {
+  const xml = `<?xml version="1.0"?>
+    <HealthData>
+      <Record type="HKQuantityTypeIdentifierHeartRate" value="72" sourceName="Apple Watch" startDate="2026-01-15 10:00:00 -0500"/>
+      <Record type="HKQuantityTypeIdentifierHeartRateVariabilitySDNN" value="48" sourceName="Apple Watch" startDate="2026-01-15 10:05:00 -0500"/>
+      <Record type="HKQuantityTypeIdentifierRestingHeartRate" value="58" sourceName="Watch" startDate="2026-01-15 08:00:00 -0500"/>
+      <Record type="HKQuantityTypeIdentifierStepCount" value="100" sourceName="Watch" startDate="2026-01-15 08:00:00 -0500"/>
+      <Record type="HKQuantityTypeIdentifierHeartRate" value="999" sourceName="Watch" startDate="2026-01-15 11:00:00 -0500"/>
+    </HealthData>`;
+  const xmlResult = await collectImport(new File([xml], "export.xml"), null, null);
+  assert.equal(xmlResult.samples.length, 3);
+  assert.equal(xmlResult.skipped, 1);
+  assert.equal(xmlResult.samples[0].ts, "2026-01-15T15:00:00.000Z");
+
+  const csv = `\uFEFFtype,value,startDate,source\nHeart Rate,61,2026-01-01 00:30:00 +0000,Watch\n"HRV SDNN","44","2026-01-02 00:30:00 +0000","Watch"\nResting Heart Rate,54,2026-01-03 00:30:00 +0000,Watch\n`;
+  const ranged = readRange("2026-01-02", "2026-01-02");
+  assert.equal("error" in ranged, false);
+  if ("error" in ranged) return;
+  const csvResult = await collectImport(new File([csv], "heart.csv"), ranged.from, ranged.to);
+  assert.equal(csvResult.samples.length, 1);
+  assert.equal(csvResult.samples[0].type, "hrv_sdnn");
+
+  const jsonResult = await collectImport(
+    new File([JSON.stringify({ samples: [{ type: "heart_rate", value: 70, timestamp: "2026-02-01T12:00:00Z" }] })], "shortcut.json"),
+    null,
+    null,
+  );
+  assert.equal(jsonResult.samples.length, 1);
+
+  const stored = await collectImport(new File([new Uint8Array(zipStore("apple_health_export/export.xml", Buffer.from(xml)))], "export.zip"), null, null);
+  assert.equal(stored.samples.length, 3);
+  assert.equal(stored.files[0], "apple_health_export/export.xml");
+
+  const deflated = await collectImport(
+    new File([new Uint8Array(zipDeflate("apple_health_export/export.xml", Buffer.from(xml)))], "export.zip"),
+    null,
+    null,
+  );
+  assert.equal(deflated.samples.length, 3);
+});
+
+async function collectImport(file: File, from: Date | null, to: Date | null) {
+  const samples: Array<{ type: string; ts: string }> = [];
+  const result = await importHealthFile(file, file.name, { from, to }, async (batch) => {
+    samples.push(...batch);
+  });
+  return { samples, skipped: result.skipped, files: result.files };
+}
 
 function bucketSample(now: Date) {
   const data = generateDataset(now);
@@ -219,24 +276,34 @@ async function readFile(filePath: string, name: string, from: Date | null = null
   return { samples, skipped: result.skipped, files: result.files };
 }
 
+function zipDeflate(name: string, data: Buffer): Buffer {
+  return zipBytes(name, deflateRawSync(data), data, 8);
+}
+
 function zipStore(name: string, data: Buffer): Buffer {
+  return zipBytes(name, data, data, 0);
+}
+
+function zipBytes(name: string, stored: Buffer, raw: Buffer, method: number): Buffer {
   const nameBuf = Buffer.from(name);
-  const sum = crc32(data) >>> 0;
+  const sum = crc32(raw) >>> 0;
   const local = Buffer.alloc(30 + nameBuf.length);
   local.writeUInt32LE(0x04034b50, 0);
   local.writeUInt16LE(20, 4);
+  local.writeUInt16LE(method, 8);
   local.writeUInt16LE(nameBuf.length, 26);
   local.writeUInt32LE(sum, 14);
-  local.writeUInt32LE(data.length, 18);
-  local.writeUInt32LE(data.length, 22);
+  local.writeUInt32LE(stored.length, 18);
+  local.writeUInt32LE(raw.length, 22);
   nameBuf.copy(local, 30);
   const central = Buffer.alloc(46 + nameBuf.length);
   central.writeUInt32LE(0x02014b50, 0);
   central.writeUInt16LE(20, 4);
   central.writeUInt16LE(20, 6);
+  central.writeUInt16LE(method, 10);
   central.writeUInt32LE(sum, 16);
-  central.writeUInt32LE(data.length, 20);
-  central.writeUInt32LE(data.length, 24);
+  central.writeUInt32LE(stored.length, 20);
+  central.writeUInt32LE(raw.length, 24);
   central.writeUInt16LE(nameBuf.length, 28);
   central.writeUInt32LE(0, 42);
   nameBuf.copy(central, 46);
@@ -245,6 +312,6 @@ function zipStore(name: string, data: Buffer): Buffer {
   end.writeUInt16LE(1, 8);
   end.writeUInt16LE(1, 10);
   end.writeUInt32LE(central.length, 12);
-  end.writeUInt32LE(local.length + data.length, 16);
-  return Buffer.concat([local, data, central, end]);
+  end.writeUInt32LE(local.length + stored.length, 16);
+  return Buffer.concat([local, stored, central, end]);
 }

@@ -1,15 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import type { Pool, PoolClient, QueryResult } from "pg";
+import type { Pool, QueryResult } from "pg";
+import type { SqlStatement, Store } from "./store.js";
 
 type Params = unknown[];
 
 let sqlite: DatabaseSync | null = null;
 let pool: Pool | null = null;
-let txClient: PoolClient | null = null;
 let queue: Promise<unknown> = Promise.resolve();
-let inTx = false;
 let ready: Promise<void> | null = null;
 
 export function initDb(): Promise<void> {
@@ -44,40 +43,13 @@ export function run(sql: string, params: Params = []): Promise<number> {
   return enqueue(() => runNow(sql, params));
 }
 
-export function transaction<T>(fn: () => Promise<T>): Promise<T> {
-  return enqueue(async () => {
-    if (sqlite) {
-      inTx = true;
-      sqlite.exec("BEGIN");
-      try {
-        const result = await fn();
-        sqlite.exec("COMMIT");
-        return result;
-      } catch (error) {
-        sqlite.exec("ROLLBACK");
-        throw error;
-      } finally {
-        inTx = false;
-      }
-    }
-    if (!pool) throw new Error("Database is not open.");
-    const client = await pool.connect();
-    txClient = client;
-    inTx = true;
-    try {
-      await client.query("BEGIN");
-      const result = await fn();
-      await client.query("COMMIT");
-      return result;
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      inTx = false;
-      txClient = null;
-      client.release();
-    }
-  });
+export function batch(statements: SqlStatement[]): Promise<number[]> {
+  if (!statements.length) return Promise.resolve([]);
+  return enqueue(() => batchNow(statements));
+}
+
+export function getStore(): Store {
+  return { all, get, run, batch };
 }
 
 /** SQLITE_PATH wins, then DB_PATH, then data/stillwater.sqlite. The directory is created on open. */
@@ -143,7 +115,7 @@ async function open(): Promise<void> {
 }
 
 async function applySql(exec: (statement: string) => Promise<void>): Promise<void> {
-  const file = path.resolve("migrations", "001_init.sql");
+  const file = path.resolve("migrations", "0001_init.sql");
   const text = fs.readFileSync(file, "utf8");
   for (const statement of statements(text)) {
     await exec(statement);
@@ -166,6 +138,41 @@ async function allNow<T>(sql: string, params: Params): Promise<T[]> {
   return result.rows as T[];
 }
 
+async function batchNow(statements: SqlStatement[]): Promise<number[]> {
+  if (sqlite) {
+    sqlite.exec("BEGIN");
+    try {
+      const counts: number[] = [];
+      for (const statement of statements) {
+        const info = sqlite.prepare(statement.sql).run(...((statement.params ?? []) as SQLInputValue[]));
+        counts.push(Number(info.changes ?? 0));
+      }
+      sqlite.exec("COMMIT");
+      return counts;
+    } catch (error) {
+      sqlite.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  if (!pool) throw new Error("Database is not open.");
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const counts: number[] = [];
+    for (const statement of statements) {
+      const result = await client.query(toPg(statement.sql), (statement.params ?? []) as never[]);
+      counts.push(result.rowCount ?? 0);
+    }
+    await client.query("COMMIT");
+    return counts;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 async function runNow(sql: string, params: Params): Promise<number> {
   if (sqlite) {
     const info = sqlite.prepare(sql).run(...(params as SQLInputValue[]));
@@ -177,7 +184,6 @@ async function runNow(sql: string, params: Params): Promise<number> {
 
 function pgQuery(sql: string, params: Params): Promise<QueryResult> {
   const text = toPg(sql);
-  if (txClient) return txClient.query(text, params as never[]);
   if (!pool) throw new Error("Database is not open.");
   return pool.query(text, params as never[]);
 }
@@ -191,7 +197,6 @@ function toPg(sql: string): string {
 }
 
 function enqueue<T>(fn: () => Promise<T>): Promise<T> {
-  if (inTx) return fn();
   const run = queue.then(fn, fn);
   queue = run.then(
     () => undefined,
