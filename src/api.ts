@@ -1,5 +1,6 @@
 import type { Protocol } from "@shared/protocol";
 import type { Correlation, RoundMetric, TrendDay } from "@shared/metrics";
+import type { ParsedSample } from "@shared/health";
 
 export type Me = {
   id: string;
@@ -123,18 +124,15 @@ export const api = {
     request<Trends>(`/api/trends?days=${days}&timeZone=${encodeURIComponent(timeZone)}`),
   healthSummary: () =>
     request<{ types: Array<{ type: string; count: number; first: string | null; last: string | null }> }>("/api/health/summary"),
-  importFile: (file: File, from: string, to: string) => {
-    const body = new FormData();
-    body.set("file", file);
-    if (from) body.set("from", from);
-    if (to) body.set("to", to);
-    return request<{
+  importSamples: (samples: ParsedSample[], from?: string, to?: string) =>
+    request<{
       stored: number;
       duplicates: number;
       skipped: number;
       truncated: boolean;
-      files: string[];
       read: { heart_rate: number; hrv_sdnn: number; resting_heart_rate: number };
-    }>("/api/health/import", { method: "POST", body });
-  },
+    }>("/api/health/samples", {
+      method: "POST",
+      body: JSON.stringify({ samples, from: from || undefined, to: to || undefined }),
+    }),
 };

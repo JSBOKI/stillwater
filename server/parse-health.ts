@@ -3,101 +3,24 @@ import readline from "node:readline";
 import type { Readable } from "node:stream";
 import { SaxesParser } from "saxes";
 import yauzl from "yauzl";
+import {
+  normalizeType,
+  sampleFromParts,
+  samplesFromJson,
+  splitCsvLine,
+  type DateRange,
+  type ParsedSample,
+} from "../shared/health.js";
 
-export type SampleType = "heart_rate" | "hrv_sdnn" | "resting_heart_rate";
-
-export type ParsedSample = {
-  type: SampleType;
-  value: number;
-  ts: string;
-  source: string;
-};
-
-export type DateRange = { from: Date | null; to: Date | null };
-
-export type IngestCounts = {
-  heart_rate: number;
-  hrv_sdnn: number;
-  resting_heart_rate: number;
-  skipped: number;
-  duplicates: number;
-  truncated: boolean;
-  files: string[];
-};
-
-const RANGES: Record<SampleType, [number, number]> = {
-  heart_rate: [25, 230],
-  resting_heart_rate: [25, 130],
-  hrv_sdnn: [1, 300],
-};
-
-export function normalizeType(raw: string): SampleType | null {
-  const compact = raw.toLowerCase().replace(/[^a-z0-9]/g, "");
-  if (!compact) return null;
-  if (compact.includes("restingheartrate") || compact === "rhr" || compact === "restinghr") {
-    return "resting_heart_rate";
-  }
-  if (
-    compact.includes("heartratevariability") ||
-    compact.includes("hrv") ||
-    compact.includes("sdnn")
-  ) {
-    return "hrv_sdnn";
-  }
-  if (compact.includes("heartrate") || compact === "hr" || compact === "bpm") return "heart_rate";
-  return null;
-}
-
-export function parseTimestamp(input: string): Date | null {
-  const value = input.trim();
-  if (!value) return null;
-  const apple = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)(?:\s*([+-]\d{2})(?::?(\d{2}))?)?$/.exec(value);
-  if (apple) {
-    const [, day, time, hourOffset, minuteOffset] = apple;
-    if (hourOffset) {
-      const minutes = minuteOffset ?? "00";
-      const parsed = new Date(`${day}T${time}${hourOffset}:${minutes}`);
-      return Number.isNaN(parsed.getTime()) ? null : parsed;
-    }
-    const parsed = new Date(`${day}T${time}Z`);
-    return Number.isNaN(parsed.getTime()) ? null : parsed;
-  }
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
-}
-
-export function sampleFromParts(
-  typeRaw: string,
-  valueRaw: unknown,
-  timeRaw: string,
-  sourceRaw: string,
-  range: DateRange,
-): { sample: ParsedSample | null; filtered: boolean } {
-  const type = normalizeType(typeRaw);
-  if (!type) return { sample: null, filtered: false };
-  const value = typeof valueRaw === "number" ? valueRaw : Number(String(valueRaw).trim());
-  if (!Number.isFinite(value)) return { sample: null, filtered: false };
-  const [min, max] = RANGES[type];
-  if (value < min || value > max) return { sample: null, filtered: false };
-  const when = parseTimestamp(timeRaw);
-  if (!when) return { sample: null, filtered: false };
-  if ((range.from && when < range.from) || (range.to && when > range.to)) {
-    return { sample: null, filtered: true };
-  }
-  const source = sourceRaw.replace(/\s+/g, " ").trim().slice(0, 160);
-  return { sample: { type, value, ts: when.toISOString(), source }, filtered: false };
-}
-
-export function samplesFromJson(body: unknown, range: DateRange = { from: null, to: null }): { samples: ParsedSample[]; skipped: number } {
-  const samples: ParsedSample[] = [];
-  let skipped = 0;
-  const push = (result: { sample: ParsedSample | null; filtered: boolean }) => {
-    if (result.sample) samples.push(result.sample);
-    else if (!result.filtered) skipped += 1;
-  };
-  collect(body, range, push);
-  return { samples, skipped };
-}
+export {
+  normalizeType,
+  parseTimestamp,
+  sampleFromParts,
+  samplesFromJson,
+  type DateRange,
+  type ParsedSample,
+  type SampleType,
+} from "../shared/health.js";
 
 export async function parseHealthFile(
   filePath: string,
@@ -305,7 +228,7 @@ function parseCsvStream(
       const cells = splitCsvLine(pending);
       pending = "";
       if (!header) {
-        header = cells.map((cell) => cell.trim().toLowerCase().replace(/^\uFEff/, ""));
+        header = cells.map((cell) => cell.trim().toLowerCase().replace(/^\uFEFF/, ""));
         return;
       }
       const record = Object.fromEntries(header.map((key, index) => [key, cells[index] ?? ""]));
@@ -333,104 +256,4 @@ function parseCsvStream(
     });
     lines.on("error", reject);
   });
-}
-
-function splitCsvLine(line: string): string[] {
-  const cells: string[] = [];
-  let current = "";
-  let quoted = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const char = line[i];
-    if (quoted) {
-      if (char === '"') {
-        if (line[i + 1] === '"') {
-          current += '"';
-          i += 1;
-        } else quoted = false;
-      } else current += char;
-    } else if (char === '"') quoted = true;
-    else if (char === ",") {
-      cells.push(current.trim());
-      current = "";
-    } else current += char;
-  }
-  cells.push(current.trim());
-  return cells;
-}
-
-function collect(body: unknown, range: DateRange, push: (result: { sample: ParsedSample | null; filtered: boolean }) => void): void {
-  if (Array.isArray(body)) {
-    if (body.length && typeof body[0] === "object" && body[0] && "samples" in (body[0] as object)) {
-      for (const item of body) collect(item, range, push);
-      return;
-    }
-    for (const item of body) push(sampleFromUnknown(item, null, range));
-    return;
-  }
-  if (!body || typeof body !== "object") return;
-  const record = body as Record<string, unknown>;
-  if (Array.isArray(record.samples)) {
-    for (const item of record.samples) push(sampleFromUnknown(item, null, range));
-    return;
-  }
-  if (Array.isArray(record.metrics)) {
-    for (const metric of record.metrics) collectMetric(metric, range, push);
-    return;
-  }
-  if (record.data && typeof record.data === "object") {
-    collect(record.data, range, push);
-    return;
-  }
-  if (typeof record.name === "string" && Array.isArray(record.data)) {
-    collectMetric(record, range, push);
-    return;
-  }
-  if (typeof record.metric === "string" && Array.isArray(record.data)) {
-    collectMetric({ name: record.metric, data: record.data }, range, push);
-    return;
-  }
-  let matched = false;
-  for (const [key, value] of Object.entries(record)) {
-    if (!normalizeType(key) || !Array.isArray(value)) continue;
-    matched = true;
-    for (const item of value) push(sampleFromUnknown(item, key, range));
-  }
-  if (!matched && (record.type || record.value || record.qty)) push(sampleFromUnknown(record, null, range));
-}
-
-function collectMetric(metric: unknown, range: DateRange, push: (result: { sample: ParsedSample | null; filtered: boolean }) => void): void {
-  if (!metric || typeof metric !== "object") return;
-  const record = metric as Record<string, unknown>;
-  const name = typeof record.name === "string" ? record.name : typeof record.metric === "string" ? record.metric : "";
-  const rows = Array.isArray(record.data) ? record.data : [];
-  for (const row of rows) push(sampleFromUnknown(row, name, range));
-}
-
-function sampleFromUnknown(
-  item: unknown,
-  typeHint: string | null,
-  range: DateRange,
-): { sample: ParsedSample | null; filtered: boolean } {
-  if (!item || typeof item !== "object") return { sample: null, filtered: false };
-  const record = item as Record<string, unknown>;
-  const typeRaw =
-    (typeof record.type === "string" && record.type) ||
-    (typeof record.metric === "string" && record.metric) ||
-    (typeof record.name === "string" && record.name) ||
-    typeHint ||
-    "";
-  const value = record.value ?? record.qty ?? record.Avg ?? record.avg ?? record.average;
-  const time =
-    (typeof record.timestamp === "string" && record.timestamp) ||
-    (typeof record.date === "string" && record.date) ||
-    (typeof record.startDate === "string" && record.startDate) ||
-    (typeof record.start === "string" && record.start) ||
-    (typeof record.time === "string" && record.time) ||
-    "";
-  const source =
-    (typeof record.source === "string" && record.source) ||
-    (typeof record.sourceName === "string" && record.sourceName) ||
-    "";
-  if (!typeRaw && value === undefined && !time) return { sample: null, filtered: true };
-  return sampleFromParts(typeRaw, value, time, source, range);
 }

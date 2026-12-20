@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type Me } from "../api";
+import { importHealthFile } from "../import-health";
+import { IMPORT_BATCH, MAX_IMPORT, readRange } from "../../shared/health";
 
 export function Settings({ me, onToken }: { me: Me; onToken: (token: string) => void }) {
   const [token, setToken] = useState(me.ingestToken);
@@ -70,8 +72,8 @@ export function Settings({ me, onToken }: { me: Me; onToken: (token: string) => 
         <h2>Apple Health export</h2>
         <ol className="steps">
           <li>On iPhone, open Health, tap your picture, then <strong>Export All Health Data</strong>.</li>
-          <li>Save the zip in Files. In Safari, choose that zip, an <strong>export.xml</strong>, or a CSV.</li>
-          <li>Keep a date range so a multi-year export stays quick. Heart rate around your sessions draws the overlay. Resting heart rate and HRV draw the weeks.</li>
+          <li>Save the zip in Files. In Safari, choose that zip, an <strong>export.xml</strong>, a CSV, or JSON.</li>
+          <li>The file is read on this phone. Only heart rate, HRV, and resting heart rate in the date range are uploaded, in small batches, so a large export does not hit the server limit.</li>
         </ol>
         <div className="grid-2">
           <label className="field"><span>From (UTC date)</span><input type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></label>
@@ -81,12 +83,7 @@ export function Settings({ me, onToken }: { me: Me; onToken: (token: string) => 
           <span>File</span>
           <input data-testid="import-file" type="file" accept=".xml,.zip,.csv,.json,application/zip,text/xml,text/csv,application/json" onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
         </label>
-        <button type="button" className="btn-primary" disabled={!file || busy} onClick={() => void run(async () => {
-          if (!file) return;
-          const result = await api.importFile(file, from, to);
-          setMessage(`Stored ${result.stored} samples (${result.read.heart_rate} heart rate, ${result.read.hrv_sdnn} HRV, ${result.read.resting_heart_rate} resting HR). ${result.duplicates} duplicates skipped.${result.truncated ? " The import stopped at the safety cap." : ""}`);
-          await refresh();
-        })}>Import</button>
+        <button type="button" className="btn-primary" disabled={!file || busy} onClick={() => void run(() => importFile(file))}>{busy ? "Importing…" : "Import"}</button>
         {summary.length ? (
           <div className="stats">
             {summary.map((row) => (
@@ -132,6 +129,45 @@ export function Settings({ me, onToken }: { me: Me; onToken: (token: string) => 
       </article>
     </section>
   );
+
+  async function importFile(chosen: File | null) {
+    if (!chosen) return;
+    const range = readRange(from, to);
+    if ("error" in range) throw new Error(range.error);
+    let stored = 0;
+    let duplicates = 0;
+    let truncated = false;
+    const read = { heart_rate: 0, hrv_sdnn: 0, resting_heart_rate: 0 };
+    await importHealthFile(
+      chosen,
+      chosen.name,
+      range,
+      async (batch) => {
+        if (truncated) return;
+        const room = MAX_IMPORT - stored - duplicates;
+        const slice = room < batch.length ? batch.slice(0, Math.max(0, room)) : batch;
+        if (slice.length < batch.length) truncated = true;
+        if (!slice.length) return;
+        for (let i = 0; i < slice.length; i += IMPORT_BATCH) {
+          const part = slice.slice(i, i + IMPORT_BATCH);
+          const result = await api.importSamples(part, from, to);
+          stored += result.stored;
+          duplicates += result.duplicates;
+          for (const sample of part) read[sample.type] += 1;
+          setMessage(`Stored ${stored.toLocaleString()} samples so far…`);
+        }
+      },
+      () => truncated,
+      (progress) => {
+        const mb = (progress.bytesRead / (1024 * 1024)).toFixed(1);
+        setMessage(`Reading ${progress.file} (${mb} MB). Kept ${progress.kept.toLocaleString()} heart samples.`);
+      },
+    );
+    setMessage(
+      `Stored ${stored.toLocaleString()} samples (${read.heart_rate.toLocaleString()} heart rate, ${read.hrv_sdnn.toLocaleString()} HRV, ${read.resting_heart_rate.toLocaleString()} resting HR). ${duplicates.toLocaleString()} duplicates skipped.${truncated ? " The import stopped at the safety cap." : ""}`,
+    );
+    await refresh();
+  }
 
   async function run(task: () => Promise<void>) {
     setBusy(true);
